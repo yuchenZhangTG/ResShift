@@ -69,7 +69,7 @@ def get_parser(**parser_kwargs):
             "--task",
             type=str,
             default="realsr",
-            choices=['realsr', 'bicsr', 'inpaint_imagenet', 'inpaint_face', 'faceir', 'deblur'],
+            choices=['realsr', 'bicsr', 'inpaint_imagenet', 'inpaint_face', 'faceir', 'deblur', 'mosaic'],
             help="Chopping forward.",
             )
     args = parser.parse_args()
@@ -127,6 +127,15 @@ def get_configs(args):
         ckpt_url = _LINK[args.task]
         ckpt_path = ckpt_dir / f'resshift_{args.task}_s{_STEP[args.task]}.pth'
         vqgan_url = _LINK['vqgan']
+        vqgan_path = ckpt_dir / f'autoencoder_vq_f4.pth'
+    elif args.task == 'mosaic':
+        configs = OmegaConf.load('./configs/mosaic.yaml')
+        assert args.scale == 1, 'Please set scale equals 1!'
+        ckpt_url = None
+        # ckpt_path = Path('log2/2025-12-23-18-55/ckpts/model_8000.pth')
+        ckpt_path = Path('weights/resshift_deblur_s4.pth')
+        vqgan_url = None
+        # vqgan_path = ckpt_dir / f'ffhq512_vq_f8_dim8_face.pth'
         vqgan_path = ckpt_dir / f'autoencoder_vq_f4.pth'
     else:
         raise TypeError(f"Unexpected task type: {args.task}!")

@@ -143,6 +143,8 @@ def create_dataset(dataset_config):
         dataset = BicubicFromSource(**dataset_config['params'])
     elif dataset_config['type'] == 'paired':
         dataset = PairedData(**dataset_config['params'])
+    elif dataset_config['type'] == 'mosaic':
+        dataset = CustomMosaicDataset(**dataset_config['params'])
     else:
         raise NotImplementedError(dataset_config['type'])
 
@@ -613,3 +615,110 @@ class BicubicFromSource(DegradedDataFromSource):
             out['path'] = im_path
 
         return out
+
+class CustomMosaicDataset(Dataset):
+    def __init__(self, dir_path, dir_path_extra, 
+                 transform_type='default',
+                 transform_kwargs={'mean':0.5, 'std':0.5},
+                 pch_size=512, show_boxes=False, focus_ratio=0.9):
+        self.dir_path = Path(dir_path)
+        self.dir_path_extra = Path(dir_path_extra)
+        self.pch_size = pch_size
+        self.show_boxes = show_boxes
+        self.focus_ratio = focus_ratio
+        self.transform = get_transforms(transform_type, transform_kwargs)
+
+        
+        self.img_paths = sorted([
+            p for p in self.dir_path.iterdir() 
+            if p.suffix.lower() in ['.jpg', '.jpeg', '.png']
+        ])
+
+    def get_coords(self, box, w, h):
+        _, x_c, y_c, wb, hb = box
+        x1, y1 = int((x_c - wb/2) * w), int((y_c - hb/2) * h)
+        x2, y2 = int((x_c + wb/2) * w), int((y_c + hb/2) * h)
+        return max(0, x1), max(0, y1), min(w, x2), min(h, y2)
+
+    def apply_mosaic(self, image, bboxes):
+        lq_image = image.copy()
+        h, w, _ = image.shape
+        
+        # Randomize mosaic intensity for this specific image
+        m_size = np.random.randint(5, 31) 
+        
+        for box in bboxes:
+            x1, y1, x2, y2 = self.get_coords(box, w, h)
+            roi = lq_image[y1:y2, x1:x2]
+            if roi.size == 0: continue
+            
+            nw, nh = max(1, (x2-x1)//m_size), max(1, (y2-y1)//m_size)
+            temp = cv2.resize(roi, (nw, nh), interpolation=cv2.INTER_NEAREST)
+            lq_image[y1:y2, x1:x2] = cv2.resize(temp, (x2-x1, y2-y1), interpolation=cv2.INTER_NEAREST)
+        return lq_image
+
+    def __len__(self):
+        return len(self.img_paths)
+
+    def __getitem__(self, idx):
+        img_path = self.img_paths[idx]
+        label_path = self.dir_path_extra / img_path.with_suffix('.txt').name
+
+        img_gt = cv2.imread(str(img_path))
+        img_gt = cv2.cvtColor(img_gt, cv2.COLOR_BGR2RGB)
+        h, w, _ = img_gt.shape
+
+        # --- FIX: HANDLE SMALL IMAGES (Padding) ---
+        # If image is smaller than pch_size, pad using reflection
+        pad_h = max(0, self.pch_size - h)
+        pad_w = max(0, self.pch_size - w)
+        if pad_h > 0 or pad_w > 0:
+            img_gt = cv2.copyMakeBorder(img_gt, 0, pad_h, 0, pad_w, cv2.BORDER_REFLECT)
+            h, w, _ = img_gt.shape
+        
+
+        bboxes = []
+        if label_path.exists():
+            with open(label_path, 'r') as f:
+                bboxes = [[float(x) for x in line.split()] for line in f]
+
+        img_lq = self.apply_mosaic(img_gt, bboxes)
+        
+        img_gt_boxed = None
+        if self.show_boxes:
+            img_gt_boxed = img_gt.copy()
+            for box in bboxes:
+                x1, y1, x2, y2 = self.get_coords(box, w, h)
+                cv2.rectangle(img_gt_boxed, (x1, y1), (x2, y2), (0, 255, 0), 3)
+
+        # --- SMART CROP LOGIC ---
+        use_focus_crop = bboxes and (np.random.random() < self.focus_ratio)
+        
+        if use_focus_crop:
+            target_box = bboxes[np.random.randint(0, len(bboxes))]
+            bx1, by1, bx2, by2 = self.get_coords(target_box, w, h)
+            
+            t_min, t_max = max(0, by2 - self.pch_size), min(h - self.pch_size, by1)
+            l_min, l_max = max(0, bx2 - self.pch_size), min(w - self.pch_size, bx1)
+            
+            top = np.random.randint(min(t_min, t_max), max(t_min, t_max) + 1)
+            left = np.random.randint(min(l_min, l_max), max(l_min, l_max) + 1)
+        else:
+            top = np.random.randint(0, max(1, h - self.pch_size))
+            left = np.random.randint(0, max(1, w - self.pch_size))
+
+        top = max(0, min(top, h - self.pch_size))
+        left = max(0, min(left, w - self.pch_size))
+
+        def crop_op(img):
+            return img[top:top+self.pch_size, left:left+self.pch_size, :]
+
+        res = {
+            'lq': self.transform(crop_op(img_lq)),
+            'gt': self.transform(crop_op(img_gt)),
+        }
+        
+        if self.show_boxes:
+            res['gt_boxed'] = torch.from_numpy(crop_op(img_gt_boxed)).permute(2, 0, 1).float() / 255.0
+
+        return res

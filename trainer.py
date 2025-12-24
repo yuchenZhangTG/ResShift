@@ -36,6 +36,12 @@ import torchvision.utils as vutils
 from torch.nn.parallel import DistributedDataParallel as DDP
 
 
+def mean_flat(tensor):
+    """
+    Take the mean over all non-batch dimensions.
+    """
+    return tensor.mean(dim=list(range(1, len(tensor.shape))))
+
 class TrainerBase:
     def __init__(self, configs):
         self.configs = configs

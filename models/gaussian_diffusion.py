@@ -263,7 +263,8 @@ class GaussianDiffusion:
 
         B, C = x_t.shape[:2]
         assert t.shape == (B,)
-        model_output = model(self._scale_input(x_t, t), t, **model_kwargs)
+        with torch.amp.autocast(device_type='cuda'):
+            model_output = model(self._scale_input(x_t, t), t, **model_kwargs)
 
         model_variance = _extract_into_tensor(self.posterior_variance, t, x_t.shape)
         model_log_variance = _extract_into_tensor(self.posterior_log_variance_clipped, t, x_t.shape)

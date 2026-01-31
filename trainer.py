@@ -26,7 +26,7 @@ from basicsr.data.degradations import random_add_gaussian_noise_pt, random_add_p
 
 import torch
 import torch.nn as nn
-import torch.cuda.amp as amp
+import torch.amp as amp
 import torch.nn.functional as F
 import torch.utils.data as udata
 import torch.distributed as dist
@@ -203,7 +203,7 @@ class TrainerBase:
                                            weight_decay=self.configs.train.weight_decay)
 
         # amp settings
-        self.amp_scaler = amp.GradScaler() if self.configs.train.use_amp else None
+        self.amp_scaler = amp.GradScaler('cuda') if self.configs.train.use_amp else None
 
     def build_model(self):
         params = self.configs.model.get('params', dict)
@@ -732,7 +732,7 @@ class TrainerDifIR(TrainerBase):
             return {key:value.cuda().to(dtype=dtype) for key, value in data.items()}
 
     def backward_step(self, dif_loss_wrapper, micro_data, num_grad_accumulate, tt):
-        context = torch.cuda.amp.autocast if self.configs.train.use_amp else nullcontext
+        context = torch.amp.autocast if self.configs.train.use_amp else nullcontext
         with context():
             losses, z_t, z0_pred = dif_loss_wrapper()
             losses['loss'] = losses['mse']
@@ -980,9 +980,9 @@ class TrainerDifIR(TrainerBase):
 class TrainerDifIRLPIPS(TrainerDifIR):
     def backward_step(self, dif_loss_wrapper, micro_data, num_grad_accumulate, tt):
         loss_coef = self.configs.train.get('loss_coef')
-        context = torch.cuda.amp.autocast if self.configs.train.use_amp else nullcontext
+        context = torch.amp.autocast if self.configs.train.use_amp else nullcontext
         # diffusion loss
-        with context():
+        with context('cuda'):
             losses, z_t, z0_pred = dif_loss_wrapper()
             x0_pred = self.base_diffusion.decode_first_stage(
                     z0_pred,

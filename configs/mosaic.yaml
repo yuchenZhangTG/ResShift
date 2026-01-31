@@ -46,7 +46,7 @@ diffusion:
 
 autoencoder:
   target: ldm.models.autoencoder.VQModelTorch
-  ckpt_path: weights/autoencoder/autoencoder_vq_f4.pth
+  ckpt_path: weights/autoencoder_vq_f4.pth
   tune_decoder: False
   params:
     lora_tune_decoder: False
@@ -75,8 +75,8 @@ data:
   train:
     type: mosaic
     params:
-      dir_path: mosaic/train/images
-      dir_path_extra: mosaic/train/labels
+      dir_path: ../auto_labeled_dataset/v2/images/train
+      dir_path_extra: ../auto_labeled_dataset/v2/labels/train
       transform_type: default
       transform_kwargs:
         mean: 0.5
@@ -84,8 +84,8 @@ data:
   val:
     type: mosaic
     params:
-      dir_path: mosaic/val/images
-      dir_path_extra: mosaic/val/labels
+      dir_path: ../auto_labeled_dataset/v2/images/val
+      dir_path_extra: ../auto_labeled_dataset/v2/labels/val
       transform_type: default
       transform_kwargs:
         mean: 0.5
@@ -93,14 +93,14 @@ data:
 
 train:
   # learning rate
-  lr: 5e-7                      # learning rate 
-  lr_min: 2e-7                      # learning rate 
+  lr: 5e-5                      # learning rate 
+  lr_min: 2e-5                      # learning rate 
   lr_schedule: cosin
-  warmup_iterations: 5000
+  warmup_iterations: 1000
   # dataloader
-  batch: [32, 4]                
-  microbatch: 8
-  num_workers: 4
+  batch: [16, 4]                
+  microbatch: 2
+  num_workers: 8
   prefetch_factor: 2            
   # optimization settings
   weight_decay: 0               
@@ -108,7 +108,7 @@ train:
   iterations: 200000            # total iterations
   # save logging
   save_freq: 5000
-  log_freq: [100, 1000, 5]     # [training loss, training images, val images]
+  log_freq: [100, 1000, 1]     # [training loss, training images, val images]
   loss_coef: [1.0, 4.0, 0.0]    # [latent-mse, pixel-lpips, pixel-mse]
   local_logging: True           # manually save images
   tf_logging: False             # tensorboard logging

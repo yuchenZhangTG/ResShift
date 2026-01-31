@@ -3,6 +3,7 @@ import numpy as np
 from pathlib import Path
 from scipy.io import loadmat
 
+import av, io
 import cv2
 import torch
 from functools import partial
@@ -640,21 +641,64 @@ class CustomMosaicDataset(Dataset):
         x2, y2 = int((x_c + wb/2) * w), int((y_c + hb/2) * h)
         return max(0, x1), max(0, y1), min(w, x2), min(h, y2)
 
+    def _compress_h264(self, img_np, crf=23):
+        """Helper to run the AV compression loop"""
+        h, w, _ = img_np.shape
+        output = io.BytesIO()
+        
+        # Setup H264 Container
+        container = av.open(output, mode='w', format='h264')
+        stream = container.add_stream('libx264', rate=24)
+        stream.width, stream.height = w, h
+        stream.pix_fmt = 'yuv420p'
+        stream.options = {'crf': str(crf), 'preset': 'ultrafast'} # Ultrafast for training speed
+
+        # Encode
+        frame = av.VideoFrame.from_ndarray(img_np, format='rgb24')
+        for packet in stream.encode(frame):
+            container.mux(packet)
+        for packet in stream.encode():
+            container.mux(packet)
+        container.close()
+
+        # Decode back to numpy
+        output.seek(0)
+        with av.open(output, mode='r', format='h264') as container:
+            for frame in container.decode(video=0):
+                return frame.to_ndarray(format='rgb24')
+
     def apply_mosaic(self, image, bboxes):
-        lq_image = image.copy()
+        # 1. First, ensure we are working at 1920x1080 (Real-world step 1)
+        # We do this so the block_size (12-24) is relative to the HD resolution
         h, w, _ = image.shape
+        img_hd = cv2.resize(image, (w*540//h*2, 1080), interpolation=cv2.INTER_LANCZOS4)
+        h, w, _ = img_hd.shape
         
-        # Randomize mosaic intensity for this specific image
-        m_size = np.random.randint(5, 31) 
-        
+        # --- 2. Mosaic Application at 1920x1080 ---
         for box in bboxes:
+            # Note: self.get_coords must use the new w=1920, h=1080
             x1, y1, x2, y2 = self.get_coords(box, w, h)
-            roi = lq_image[y1:y2, x1:x2]
+            roi = img_hd[y1:y2, x1:x2]
+            roi_h, roi_w = y2 - y1, x2 - x1
             if roi.size == 0: continue
             
-            nw, nh = max(1, (x2-x1)//m_size), max(1, (y2-y1)//m_size)
-            temp = cv2.resize(roi, (nw, nh), interpolation=cv2.INTER_NEAREST)
-            lq_image[y1:y2, x1:x2] = cv2.resize(temp, (x2-x1, y2-y1), interpolation=cv2.INTER_NEAREST)
+            block_size = np.random.randint(18, 36)
+            nw, nh = max(1, roi_w // block_size), max(1, roi_h // block_size)
+            
+            # Use INTER_AREA to get smooth, averaged colors within blocks
+            temp = cv2.resize(roi, (nw, nh), interpolation=cv2.INTER_AREA)
+            blocky_roi = cv2.resize(temp, (roi_w, roi_h), interpolation=cv2.INTER_NEAREST)
+            if np.random.random() > 0.2:
+                sigma = np.random.uniform(0.5, 1.5) # Kept it a bit tighter
+                blocky_roi = cv2.GaussianBlur(blocky_roi, (3, 3), sigma)
+            img_hd[y1:y2, x1:x2] = blocky_roi
+
+        # --- 3. H.264 Compression at 720p ---
+        # CRF 18-28 is "high quality." For ResShift to be robust, 
+        crf_val = np.random.randint(20, 38)
+        img_hd = self._compress_h264(img_hd, crf=crf_val)
+        # --- 4. Downsize to 1280x720 (Real-world step 2) ---
+        lq_image = cv2.resize(img_hd, (w*360//h*2, 720), interpolation=cv2.INTER_AREA)
         return lq_image
 
     def __len__(self):
@@ -666,30 +710,31 @@ class CustomMosaicDataset(Dataset):
 
         img_gt = cv2.imread(str(img_path))
         img_gt = cv2.cvtColor(img_gt, cv2.COLOR_BGR2RGB)
-        h, w, _ = img_gt.shape
-
-        # --- FIX: HANDLE SMALL IMAGES (Padding) ---
-        # If image is smaller than pch_size, pad using reflection
-        pad_h = max(0, self.pch_size - h)
-        pad_w = max(0, self.pch_size - w)
-        if pad_h > 0 or pad_w > 0:
-            img_gt = cv2.copyMakeBorder(img_gt, 0, pad_h, 0, pad_w, cv2.BORDER_REFLECT)
-            h, w, _ = img_gt.shape
-        
-
         bboxes = []
         if label_path.exists():
             with open(label_path, 'r') as f:
                 bboxes = [[float(x) for x in line.split()] for line in f]
 
         img_lq = self.apply_mosaic(img_gt, bboxes)
-        
+        h, w, _ = img_lq.shape
+        img_gt = cv2.resize(img_gt, (w, h), interpolation=cv2.INTER_LANCZOS4)
+
         img_gt_boxed = None
         if self.show_boxes:
             img_gt_boxed = img_gt.copy()
             for box in bboxes:
                 x1, y1, x2, y2 = self.get_coords(box, w, h)
                 cv2.rectangle(img_gt_boxed, (x1, y1), (x2, y2), (0, 255, 0), 3)
+        
+        # --- FIX: HANDLE SMALL IMAGES (Padding) ---
+        # If image is smaller than pch_size, pad using reflection
+        pad_h = max(0, self.pch_size - h)
+        pad_w = max(0, self.pch_size - w)
+        if pad_h > 0 or pad_w > 0:
+            print(f'Very small image {img_path.name}: {w} x {h}')
+            img_gt = cv2.copyMakeBorder(img_gt, 0, pad_h, 0, pad_w, cv2.BORDER_REFLECT)
+            img_lq = cv2.copyMakeBorder(img_lq, 0, pad_h, 0, pad_w, cv2.BORDER_REFLECT)
+            h, w, _ = img_gt.shape
 
         # --- SMART CROP LOGIC ---
         use_focus_crop = bboxes and (np.random.random() < self.focus_ratio)

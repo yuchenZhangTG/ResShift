@@ -132,8 +132,8 @@ def get_configs(args):
         configs = OmegaConf.load('./configs/mosaic.yaml')
         assert args.scale == 1, 'Please set scale equals 1!'
         ckpt_url = None
-        # ckpt_path = Path('log2/2025-12-23-18-55/ckpts/model_8000.pth')
-        ckpt_path = Path('weights/resshift_deblur_s4.pth')
+        ckpt_path = Path('deblur4/2026-01-25-02-17/ckpts/model_100000.pth')
+        # ckpt_path = Path('model.pth')
         vqgan_url = None
         # vqgan_path = ckpt_dir / f'ffhq512_vq_f8_dim8_face.pth'
         vqgan_path = ckpt_dir / f'autoencoder_vq_f4.pth'
